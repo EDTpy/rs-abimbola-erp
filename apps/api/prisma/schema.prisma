@@ -1,0 +1,286 @@
+// RS Abimbola Enterprise — Prisma Schema
+// Run: npx prisma migrate dev --name init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ─────────────────────────────────────────────────────────────────
+enum Role {
+  ADMIN
+  WAREHOUSE
+  DRIVER
+  CUSTOMER
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  READY_FOR_DISPATCH
+  IN_TRANSIT
+  DELIVERING
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  PARTIAL
+  REFUNDED
+}
+
+enum TruckStatus {
+  IDLE
+  LOADED
+  IN_TRANSIT
+  DELIVERING
+  RETURNED
+  MAINTENANCE
+}
+
+// ─── Users ─────────────────────────────────────────────────────────────────
+model User {
+  id           String    @id @default(uuid())
+  name         String
+  email        String    @unique
+  phone        String?   @unique
+  passwordHash String
+  role         Role
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  orders          Order[]         @relation("CustomerOrders")
+  assignedTruck   Truck?          @relation("DriverTruck")
+  deliveries      Delivery[]
+  refreshTokens   RefreshToken[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+// ─── Products & Inventory ──────────────────────────────────────────────────
+model Category {
+  id        String    @id @default(uuid())
+  name      String    @unique
+  products  Product[]
+  createdAt DateTime  @default(now())
+
+  @@map("categories")
+}
+
+model Product {
+  id              String   @id @default(uuid())
+  sku             String   @unique
+  barcode         String?  @unique
+  name            String
+  description     String?
+  categoryId      String
+  category        Category @relation(fields: [categoryId], references: [id])
+  unitPrice       Decimal  @db.Decimal(12, 2)
+  qtyInStock      Int      @default(0)
+  minStockLevel   Int      @default(0)
+  unit            String   @default("pcs")
+  warehouseLocation String?
+  imageUrl        String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  orderItems      OrderItem[]
+  stockMovements  StockMovement[]
+  loadingItems    LoadingItem[]
+
+  @@map("products")
+}
+
+model StockMovement {
+  id          String   @id @default(uuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  type        String   // GOODS_RECEIVED | STOCK_OUT | ADJUSTMENT | RETURN
+  quantity    Int
+  reference   String?  // e.g. order number, supplier ref
+  notes       String?
+  performedBy String
+  createdAt   DateTime @default(now())
+
+  @@map("stock_movements")
+}
+
+// ─── Orders ────────────────────────────────────────────────────────────────
+model Order {
+  id              String        @id @default(uuid())
+  orderNumber     String        @unique
+  customerId      String
+  customer        User          @relation("CustomerOrders", fields: [customerId], references: [id])
+  status          OrderStatus   @default(PENDING)
+  paymentStatus   PaymentStatus @default(UNPAID)
+  paystackRef     String?
+  totalAmount     Decimal       @db.Decimal(12, 2)
+  deliveryAddress String
+  deliveryLat     Decimal?      @db.Decimal(10, 8)
+  deliveryLng     Decimal?      @db.Decimal(11, 8)
+  truckId         String?
+  truck           Truck?        @relation(fields: [truckId], references: [id])
+  notes           String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items           OrderItem[]
+  delivery        Delivery?
+  loadingManifest LoadingManifest?
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String   @id @default(uuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id])
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int
+  unitPrice Decimal  @db.Decimal(12, 2)
+  subtotal  Decimal  @db.Decimal(12, 2)
+
+  @@map("order_items")
+}
+
+// ─── Fleet & Trucks ────────────────────────────────────────────────────────
+model Truck {
+  id          String      @id @default(uuid())
+  truckCode   String      @unique
+  plateNumber String      @unique
+  driverId    String?     @unique
+  driver      User?       @relation("DriverTruck", fields: [driverId], references: [id])
+  status      TruckStatus @default(IDLE)
+  fuelLevel   Decimal?    @db.Decimal(5, 2)
+  lastLat     Decimal?    @db.Decimal(10, 8)
+  lastLng     Decimal?    @db.Decimal(11, 8)
+  lastSeenAt  DateTime?
+  isActive    Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  orders      Order[]
+  gpsPings    GpsPing[]
+  manifests   LoadingManifest[]
+  deliveries  Delivery[]
+
+  @@map("trucks")
+}
+
+model GpsPing {
+  id        String   @id @default(uuid())
+  truckId   String
+  truck     Truck    @relation(fields: [truckId], references: [id])
+  lat       Decimal  @db.Decimal(10, 8)
+  lng       Decimal  @db.Decimal(11, 8)
+  speed     Decimal? @db.Decimal(6, 2)
+  heading   Decimal? @db.Decimal(6, 2)
+  timestamp DateTime @default(now())
+
+  @@map("gps_pings")
+}
+
+// ─── Loading & Delivery ────────────────────────────────────────────────────
+model LoadingManifest {
+  id          String    @id @default(uuid())
+  orderId     String    @unique
+  order       Order     @relation(fields: [orderId], references: [id])
+  truckId     String
+  truck       Truck     @relation(fields: [truckId], references: [id])
+  loadedBy    String
+  verifiedBy  String?
+  loadedAt    DateTime  @default(now())
+  isVerified  Boolean   @default(false)
+
+  items       LoadingItem[]
+
+  @@map("loading_manifests")
+}
+
+model LoadingItem {
+  id          String          @id @default(uuid())
+  manifestId  String
+  manifest    LoadingManifest @relation(fields: [manifestId], references: [id])
+  productId   String
+  product     Product         @relation(fields: [productId], references: [id])
+  qtyOrdered  Int
+  qtyLoaded   Int
+  isConfirmed Boolean @default(false)
+
+  @@map("loading_items")
+}
+
+model Delivery {
+  id              String    @id @default(uuid())
+  orderId         String    @unique
+  order           Order     @relation(fields: [orderId], references: [id])
+  truckId         String
+  truck           Truck     @relation(fields: [truckId], references: [id])
+  driverId        String
+  driver          User      @relation(fields: [driverId], references: [id])
+  deliveredAt     DateTime?
+  recipientName   String?
+  photoUrl        String?
+  signatureUrl    String?
+  deliveryLat     Decimal?  @db.Decimal(10, 8)
+  deliveryLng     Decimal?  @db.Decimal(11, 8)
+  notes           String?
+  createdAt       DateTime  @default(now())
+
+  @@map("deliveries")
+}
+
+// ─── Notifications & Audit ────────────────────────────────────────────────
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  title     String
+  body      String
+  type      String   // ORDER_UPDATE | STOCK_ALERT | DELIVERY | SYSTEM
+  isRead    Boolean  @default(false)
+  data      Json?
+  createdAt DateTime @default(now())
+
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  action     String
+  entity     String
+  entityId   String?
+  oldValues  Json?
+  newValues  Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@map("audit_logs")
+}
